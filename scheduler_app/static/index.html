@@ -11,6 +11,7 @@
 <body>
   <div class="layout">
     <aside class="sidebar">
+      <div class="sidebar-platform-filter"><label for="platform-filter">运行平台</label><select id="platform-filter" aria-label="选择运行平台"><option value="all">全部平台</option></select></div>
       <div class="brand"><div class="brand-icon" aria-hidden="true">&gt;_</div><div><strong>Codex</strong><span>任务管理器</span></div></div>
       <nav aria-label="主要导航">
         <button class="nav-current" data-view="tasks" aria-current="page">任务调度</button>
@@ -62,10 +63,7 @@
     <form id="task-form">
       <div class="dialog-header"><h2 id="editor-title">新建任务</h2><button class="icon" type="button" data-close="editor" aria-label="关闭">×</button></div>
       <div class="form-body">
-        <div class="form-grid">
-          <label>任务名称<input name="name" maxlength="200" required placeholder="例如 夜间运行测试"></label>
-          <label>运行平台<select name="platform" id="platform"><option value="codex">Codex</option><option value="workbuddy">WorkBuddy（待实现）</option><option value="dsh">DSH（待实现）</option></select></label>
-        </div>
+        <label>任务名称<input name="name" maxlength="200" required placeholder="例如 夜间运行测试"></label>
         <div id="codex-fields">
           <label for="project">项目目录</label>
           <div class="input-row"><select id="project" name="project"><option value="">选择已添加的项目</option></select><button id="load-threads" type="button">刷新会话</button><button id="add-editor-project" type="button">添加目录</button></div>

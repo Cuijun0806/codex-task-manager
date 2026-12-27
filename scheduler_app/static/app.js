@@ -17,8 +17,10 @@ const openLogProjects = new Set();
 const openLogConversations = new Set();
 const taskProjectStorage = 'scheduler-open-task-projects';
 const selectedConversationStorage = 'scheduler-selected-conversation';
+const platformFilterStorage = 'scheduler-platform-filter';
 const openTaskProjects = readStoredSet(taskProjectStorage);
 let selectedConversationKey = readStoredValue(selectedConversationStorage);
+let selectedPlatformFilter = readStoredValue(platformFilterStorage) || 'all';
 let taskTreeInitialized = false;
 let tasks = [];
 let projects = [];
@@ -194,6 +196,7 @@ function conversationSelectionKey(projectPath, conversationKey) {
 function buildTaskGroups() {
   const projectMap = new Map();
   for (const task of tasks) {
+    if (!taskMatchesPlatform(task)) continue;
     const projectPath = task.project || '';
     let project = projectMap.get(projectPath);
     if (!project) {
@@ -252,7 +255,10 @@ function renderConversationTree(groups, selected) {
   const total = groups.reduce((sum, project) => sum + project.conversations.size, 0);
   showText('conversation-count', total ? `${total} 个会话` : '');
   if (!groups.length) {
-    tree.replaceChildren(node('p', '还没有项目会话。新建任务后会显示在这里。', 'muted conversation-empty'));
+    const scope = selectedPlatformFilter === 'all' ? '' :
+      `当前平台（${platformFor(selectedPlatformFilter).name}）`;
+    tree.replaceChildren(node('p', `${scope}还没有项目会话。新建任务后会显示在这里。`,
+      'muted conversation-empty'));
     return;
   }
   const projectNodes = [];
@@ -298,6 +304,7 @@ function renderConversationTree(groups, selected) {
 }
 
 function renderTasks() {
+  const scopedTasks = tasks.filter(taskMatchesPlatform);
   const groups = buildTaskGroups();
   const selected = findSelectedConversation(groups);
   renderConversationTree(groups, selected);
@@ -306,24 +313,31 @@ function renderTasks() {
   $('task-table').hidden = !visibleTasks.length;
   $('empty').hidden = !!visibleTasks.length;
   if (!visibleTasks.length) {
-    $('empty').replaceChildren(
-      node('strong', tasks.length ? '这个会话还没有任务' : '还没有定时任务'),
-      node('p', tasks.length ? '点击右上角「新建任务」为这个项目会话添加调度。' :
-        '新建任务后，选择项目、会话方式和执行时间。'),
-    );
+    let title = '这个会话还没有任务';
+    let note = '点击右上角「新建任务」为这个项目会话添加调度。';
+    if (!tasks.length) {
+      title = '还没有定时任务';
+      note = '新建任务后，选择平台、项目、会话方式和执行时间。';
+    } else if (!scopedTasks.length) {
+      title = '当前平台还没有任务';
+      note = '切换左侧运行平台，或点击右上角「新建任务」在当前平台下添加调度。';
+    }
+    $('empty').replaceChildren(node('strong', title), node('p', note));
   }
   if (selected) {
     showText('selected-conversation-title', selected.conversation.label);
+    const location = selected.project.path
+      ? `${selected.project.name} · ${selected.project.path}` : selected.project.name;
     showText('selected-conversation-path',
-      `${selected.project.name} · ${selected.project.path} · ${visibleTasks.length} 个任务 · ` +
+      `${location} · ${visibleTasks.length} 个任务 · ` +
       `${selected.conversation.pending} 个已安排未执行`);
   } else {
     showText('selected-conversation-title', '任务列表');
     showText('selected-conversation-path', '');
   }
-  showText('count-scheduled', String(tasks.filter(task => task.enabled && task.phase === 'idle').length));
-  showText('count-waiting', String(tasks.filter(task => task.phase === 'waiting').length));
-  showText('count-running', String(tasks.filter(task => task.phase === 'running').length));
+  showText('count-scheduled', String(scopedTasks.filter(task => task.enabled && task.phase === 'idle').length));
+  showText('count-waiting', String(scopedTasks.filter(task => task.phase === 'waiting').length));
+  showText('count-running', String(scopedTasks.filter(task => task.phase === 'running').length));
 }
 
 function projectNameFromPath(path) {
@@ -442,7 +456,7 @@ function listProjectOptions(selected = fields.project.value) {
 function updateDesktopLink() {
   const link = $('new-desktop-thread');
   const project = fields.project.value;
-  link.hidden = !project || fields.session_mode.value === 'new' || fields.platform.value !== 'codex';
+  link.hidden = !project || fields.session_mode.value === 'new' || editorPlatform() !== 'codex';
   if (project) link.href = `codex://threads/new?path=${encodeURIComponent(project)}`;
 }
 
@@ -585,21 +599,35 @@ function platformFor(platformId) {
   };
 }
 
-function showPlatformOptions(selected) {
-  selectOptions(fields.platform, platforms.map(item =>
-    new Option(item.implemented ? item.name : `${item.name}（待实现）`, item.id)),
-  selected || 'codex');
+function editorPlatform() {
+  if (editing) return editing.platform || 'codex';
+  return selectedPlatformFilter === 'all' ? 'codex' : selectedPlatformFilter;
+}
+
+function taskMatchesPlatform(task) {
+  return selectedPlatformFilter === 'all' || (task.platform || 'codex') === selectedPlatformFilter;
+}
+
+function showPlatformFilterOptions() {
+  const select = $('platform-filter');
+  const ids = new Set(['all', ...platforms.map(item => item.id)]);
+  if (!ids.has(selectedPlatformFilter)) {
+    selectedPlatformFilter = 'all';
+    storeStoredValue(platformFilterStorage, selectedPlatformFilter);
+  }
+  selectOptions(select, [new Option('全部平台', 'all'), ...platforms.map(item =>
+    new Option(item.implemented ? item.name : `${item.name}（待实现）`, item.id))],
+  selectedPlatformFilter);
 }
 
 async function loadPlatforms() {
   try {
     const list = await api('platforms');
-    if (Array.isArray(list) && list.length) {
-      platforms = list;
-      showPlatformOptions(fields.platform.value || 'codex');
-      updateFields();
-    }
+    if (Array.isArray(list) && list.length) platforms = list;
   } catch {}
+  showPlatformFilterOptions();
+  if ($('editor').open) updateFields();
+  else renderTasks();
 }
 
 function showModelOptions(selected) {
@@ -626,7 +654,7 @@ async function loadModels() {
 async function loadThreads() {
   const project = fields.project.value.trim();
   if (!project) return showText('conversation-note', '请先选择项目目录。');
-  if (fields.platform.value !== 'codex') return;
+  if (editorPlatform() !== 'codex') return;
   if (fields.session_mode.value === 'new') return;
   const generation = ++projectGeneration;
   $('load-threads').disabled = true;
@@ -661,7 +689,7 @@ function projectChanged() {
 }
 
 function updateFields() {
-  const platformId = fields.platform.value || 'codex';
+  const platformId = editorPlatform();
   const platform = platformFor(platformId);
   const isCodex = platformId === 'codex';
   const createNew = isCodex && fields.session_mode.value === 'new';
@@ -674,6 +702,9 @@ function updateFields() {
     $('platform-note').textContent = platform.implemented
       ? `${platform.name} 适配器已注册，但当前网页面板尚未提供该平台的专属配置项。`
       : `${platform.name} 平台适配器尚未实现。任务会保存为暂停状态；可在 scheduler_app/platforms/${platformId}.py 中实现后启用。`;
+  } else if (!editing && selectedPlatformFilter === 'all') {
+    $('platform-note').hidden = false;
+    $('platform-note').textContent = '当前为全部平台筛选，新任务默认使用 Codex；如需创建其他平台任务，请先在左侧选择对应平台。';
   }
   fields.project.required = isCodex;
   fields.session_name.required = createNew;
@@ -701,7 +732,7 @@ function sessionModeChanged() {
   $('load-threads').disabled = false;
   selectOptions(fields.thread_id, [new Option('请选择桌面会话', '')]);
   updateFields();
-  if (fields.platform.value !== 'codex') return;
+  if (editorPlatform() !== 'codex') return;
   if (fields.session_mode.value === 'existing' && fields.project.value) {
     loadThreads();
   } else if (fields.session_mode.value === 'new') {
@@ -716,13 +747,12 @@ function showEditor(task = null) {
   $('load-threads').disabled = false;
   form.reset();
   fields.once.value = localInput(new Date(Date.now() + 3_600_000));
-  fields.platform.value = 'codex';
   fields.session_mode.value = 'new';
   showText('form-error', '', true);
   showText('conversation-note', '选择项目后自动读取会话。');
   showText('model-note', '');
   showText('editor-title', task ? '编辑任务' : '新建任务');
-  const keys = ['name', 'platform', 'mode', 'window', 'prompt', 'session_name'];
+  const keys = ['name', 'mode', 'window', 'prompt', 'session_name'];
   if (task) {
     for (const key of keys) {
       if (task[key] !== undefined && task[key] !== null) fields[key].value = task[key];
@@ -733,13 +763,12 @@ function showEditor(task = null) {
     if (task.mode === 'daily') fields.daily.value = task.when;
   }
   listProjectOptions(task?.project || '');
-  showPlatformOptions(fields.platform.value);
   selectOptions(fields.thread_id, [new Option('请选择桌面会话', '')], task?.thread_id,
     task?.thread_id ? `已保存的会话 [${task.thread_id.slice(0, 8)}]` : '');
-  if (fields.platform.value === 'codex') showModelOptions(task?.model);
+  if (editorPlatform() === 'codex') showModelOptions(task?.model);
   updateFields();
   $('editor').showModal();
-  const isCodex = fields.platform.value === 'codex';
+  const isCodex = editorPlatform() === 'codex';
   if (isCodex && !models.length && !$('load-models').disabled) loadModels();
   if (isCodex && fields.session_mode.value === 'existing' && fields.project.value) {
     loadThreads();
@@ -757,7 +786,7 @@ async function saveTask(event) {
   $('save-task').disabled = true;
   showText('form-error', '', true);
   const mode = fields.mode.value;
-  const platformId = fields.platform.value || 'codex';
+  const platformId = editorPlatform();
   const platform = platformFor(platformId);
   const isCodex = platformId === 'codex';
   const createNew = isCodex && fields.session_mode.value === 'new';
@@ -846,11 +875,16 @@ $('show-quota').addEventListener('click', () => { $('quota-dialog').showModal();
 $('refresh-quota').addEventListener('click', loadQuota);
 $('load-threads').addEventListener('click', loadThreads);
 $('load-models').addEventListener('click', loadModels);
-fields.platform.addEventListener('change', updateFields);
+$('platform-filter').addEventListener('change', () => {
+  selectedPlatformFilter = $('platform-filter').value || 'all';
+  storeStoredValue(platformFilterStorage, selectedPlatformFilter);
+  renderTasks();
+});
 fields.session_mode.addEventListener('change', sessionModeChanged);
 fields.mode.addEventListener('change', updateFields);
 fields.project.addEventListener('change', projectChanged);
 form.addEventListener('submit', saveTask);
+showPlatformFilterOptions();
 loadPlatforms();
 refresh();
 setInterval(refresh, 3000);
