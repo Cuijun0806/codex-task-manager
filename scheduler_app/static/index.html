@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="scheduler-token" content="__TOKEN__">
+  <title>Codex 任务管理器</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-icon" aria-hidden="true">&gt;_</div><div><strong>Codex</strong><span>任务管理器</span></div></div>
+      <nav aria-label="主要导航">
+        <button class="nav-current" data-view="tasks" aria-current="page">任务调度</button>
+        <button data-view="projects">项目管理</button>
+        <button data-view="logs">执行记录</button>
+      </nav>
+      <div class="sidebar-footer"><span class="indicator" id="connection"></span><span id="service-label">连接本地服务</span><span class="version">v__VERSION__</span></div>
+    </aside>
+    <main>
+      <header class="page-header">
+        <div><h1 id="heading">任务调度</h1><p id="subtitle">把定时提示词交给 Codex 桌面会话。</p></div>
+        <div class="buttons"><button id="show-quota">查看剩余额度</button><button id="new-task" class="primary"><span aria-hidden="true">＋</span> 新建任务</button><button id="import-codex-projects" class="primary" hidden>从 Codex 导入</button><button id="add-project" hidden>选择文件夹</button></div>
+      </header>
+      <section id="tasks-view" aria-labelledby="heading">
+        <div class="stats">
+          <article><span>已安排</span><strong id="count-scheduled">0</strong></article>
+          <article><span>等待额度</span><strong id="count-waiting">0</strong></article>
+          <article><span>执行中</span><strong id="count-running">0</strong></article>
+        </div>
+        <div class="task-workspace">
+          <aside class="panel conversation-sidebar" aria-label="项目与会话">
+            <div class="panel-header"><h2>项目会话</h2><span id="conversation-count" class="muted"></span></div>
+            <div id="conversation-tree" class="conversation-tree"></div>
+          </aside>
+          <section class="panel task-panel" aria-labelledby="selected-conversation-title">
+            <div class="panel-header task-panel-header">
+              <div class="task-panel-heading"><h2 id="selected-conversation-title">任务列表</h2><span id="selected-conversation-path" class="muted"></span></div>
+              <span id="timezone" class="muted"></span>
+            </div>
+            <div class="table-wrap" id="task-table" hidden>
+              <table><thead><tr><th scope="col">任务</th><th scope="col">下次执行</th><th scope="col">模型</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="tasks"></tbody></table>
+            </div>
+            <div id="empty" class="empty"><strong>正在读取任务…</strong></div>
+          </section>
+        </div>
+      </section>
+      <section id="projects-view" class="panel" hidden aria-labelledby="heading">
+        <div class="panel-header"><h2>项目目录</h2><span id="project-count" class="muted"></span></div>
+        <ul id="project-list" class="projects"></ul>
+      </section>
+      <section id="logs-view" class="panel" hidden aria-labelledby="heading">
+        <div class="panel-header"><h2>最近记录</h2></div><div id="logs" class="logs"></div>
+      </section>
+      <p id="notice" class="notice" role="status" hidden></p>
+    </main>
+  </div>
+
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="task-form">
+      <div class="dialog-header"><h2 id="editor-title">新建任务</h2><button class="icon" type="button" data-close="editor" aria-label="关闭">×</button></div>
+      <div class="form-body">
+        <label>任务名称<input name="name" maxlength="200" required placeholder="例如 夜间运行测试"></label>
+        <div id="codex-fields">
+          <label for="project">项目目录</label>
+          <div class="input-row"><select id="project" name="project"><option value="">选择已添加的项目</option></select><button id="load-threads" type="button">刷新会话</button><button id="add-editor-project" type="button">添加目录</button></div>
+          <div class="form-grid">
+            <label>会话方式<select name="session_mode" id="session-mode"><option value="new">新建项目会话（到点自动创建）</option><option value="existing">使用已有桌面会话</option></select></label>
+            <div><label for="model" id="model-label">会话模型</label><div class="input-row"><select id="model" name="model"><option value="">Codex 默认模型</option></select><button type="button" id="load-models" aria-label="刷新模型">刷新</button></div></div>
+          </div>
+          <div class="form-grid">
+            <label id="session-name-field">会话名称<input id="session-name" name="session_name" maxlength="120" placeholder="例如 夜间跑测试"></label>
+            <label id="thread-field" hidden>已有桌面会话<select name="thread_id"><option value="">请选择桌面会话</option></select></label>
+          </div>
+          <div class="field-note"><a id="new-desktop-thread" class="link" href="codex://threads/new" hidden>在桌面端手动新建会话</a></div>
+          <p id="conversation-note" class="field-note" aria-live="polite"></p>
+          <p id="session-note" class="field-note">到点且额度恢复后，Codex 桌面端会在所选项目下创建新会话，以该名称保存，并把提示词作为第一条消息发送。</p>
+          <p id="model-note" class="field-note" aria-live="polite"></p>
+        </div>
+        <div class="form-grid">
+          <label>执行方式<select name="mode"><option value="reset">额度重置后运行一次</option><option value="once">指定日期和时间</option><option value="daily">每天定时</option></select></label>
+          <label id="window-field">重置依据<select name="window"><option value="primary">5小时剩余额度</option><option value="secondary">周剩余额度</option></select></label>
+          <label id="once-field" hidden>执行时间（本机）<input type="datetime-local" name="once"></label>
+          <label id="daily-field" hidden>执行时间（本机）<input type="time" name="daily" value="02:00"></label>
+        </div>
+        <label>提示词<textarea name="prompt" maxlength="100000" rows="5" required placeholder="要发送给所选会话的内容"></textarea></label>
+        <p id="form-error" class="error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer"><label class="checkbox"><input type="checkbox" name="enabled" checked>保存后启用</label><button type="button" data-close="editor">取消</button><button type="submit" class="primary" id="save-task">保存任务</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="quota-dialog" aria-labelledby="quota-title">
+    <div class="dialog-header"><h2 id="quota-title">Codex 剩余额度</h2><button class="icon" type="button" data-close="quota-dialog" aria-label="关闭">×</button></div>
+    <div class="form-body" id="quota-body" aria-live="polite"></div>
+    <div class="dialog-footer"><button id="refresh-quota" type="button">刷新额度</button></div>
+  </dialog>
+</body>
+</html>
