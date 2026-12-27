@@ -41,7 +41,7 @@
               <span id="timezone" class="muted"></span>
             </div>
             <div class="table-wrap" id="task-table" hidden>
-              <table><thead><tr><th scope="col">任务</th><th scope="col">下次执行</th><th scope="col">模型</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="tasks"></tbody></table>
+              <table><thead><tr><th scope="col">任务</th><th scope="col">下次执行</th><th scope="col">平台 / 模型</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="tasks"></tbody></table>
             </div>
             <div id="empty" class="empty"><strong>正在读取任务…</strong></div>
           </section>
@@ -62,7 +62,10 @@
     <form id="task-form">
       <div class="dialog-header"><h2 id="editor-title">新建任务</h2><button class="icon" type="button" data-close="editor" aria-label="关闭">×</button></div>
       <div class="form-body">
-        <label>任务名称<input name="name" maxlength="200" required placeholder="例如 夜间运行测试"></label>
+        <div class="form-grid">
+          <label>任务名称<input name="name" maxlength="200" required placeholder="例如 夜间运行测试"></label>
+          <label>运行平台<select name="platform" id="platform"><option value="codex">Codex</option><option value="workbuddy">WorkBuddy（待实现）</option><option value="dsh">DSH（待实现）</option></select></label>
+        </div>
         <div id="codex-fields">
           <label for="project">项目目录</label>
           <div class="input-row"><select id="project" name="project"><option value="">选择已添加的项目</option></select><button id="load-threads" type="button">刷新会话</button><button id="add-editor-project" type="button">添加目录</button></div>
@@ -79,6 +82,7 @@
           <p id="session-note" class="field-note">到点且额度恢复后，Codex 桌面端会在所选项目下创建新会话，以该名称保存，并把提示词作为第一条消息发送。</p>
           <p id="model-note" class="field-note" aria-live="polite"></p>
         </div>
+        <p id="platform-note" class="field-note" hidden></p>
         <div class="form-grid">
           <label>执行方式<select name="mode"><option value="reset">额度重置后运行一次</option><option value="once">指定日期和时间</option><option value="daily">每天定时</option></select></label>
           <label id="window-field">重置依据<select name="window"><option value="primary">5小时剩余额度</option><option value="secondary">周剩余额度</option></select></label>

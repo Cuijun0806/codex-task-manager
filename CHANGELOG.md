@@ -1,5 +1,13 @@
 # 版本记录
 
+## 2.11.0
+
+- 引入平台适配器注册表 `scheduler_app/platforms/`，任务改用 `platform` 字段保存运行平台。
+- 网页面板可选择 Codex、WorkBuddy、DSH；当前只实现 Codex，WorkBuddy 和 DSH 作为待实现占位平台保存为暂停任务。
+- 未实现平台不能启用、立即执行或使用额度重置调度，避免被调度器误执行。
+- 旧任务启动时自动补充 `platform='codex'`，保持原有 Codex 任务兼容。
+- 增加 `PLATFORMS.md`，说明其他开发者如何实现平台适配器并提交 PR 合并到 `main`。
+
 ## 2.10.0
 
 - 项目管理增加「从 Codex 导入」，通过 Codex 项目列表自动发现并导入项目目录，无需手动输入或选择路径。

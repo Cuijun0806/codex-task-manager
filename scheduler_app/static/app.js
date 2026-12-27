@@ -23,6 +23,11 @@ let taskTreeInitialized = false;
 let tasks = [];
 let projects = [];
 let models = [];
+let platforms = [
+  {id: 'codex', name: 'Codex', implemented: true, supports_reset_schedule: true, description: 'Codex 桌面端项目会话'},
+  {id: 'workbuddy', name: 'WorkBuddy', implemented: false, supports_reset_schedule: false, description: 'WorkBuddy 平台适配器（待实现）'},
+  {id: 'dsh', name: 'DSH', implemented: false, supports_reset_schedule: false, description: 'DSH 平台适配器（待实现）'},
+];
 let editing = null;
 let requestSequence = 0;
 let renderedSequence = 0;
@@ -121,14 +126,24 @@ function isScheduledPendingTask(task) {
 function taskRow(task) {
   const row = node('tr');
   const name = node('td');
-  const sessionText = task.create_new ?
-    `${task.project} · 新建会话「${task.session_name || task.name}」` : task.project;
+  const platformId = task.platform || 'codex';
+  const platform = platformFor(platformId);
+  const isCodexTask = platformId === 'codex';
+  const sessionText = isCodexTask
+    ? (task.create_new ? `${task.project} · 新建会话「${task.session_name || task.name}」` : task.project)
+    : `${platform.name}${platform.implemented ? '' : ' · 平台适配器待实现'}`;
   name.append(node('strong', task.name), node('span', sessionText, 'meta'));
   const due = node('td', timestamp(task.pending_at || task.next_at) || '—');
   due.append(node('span', modes[task.mode], 'meta'));
-  const model = node('td', task.model ?
-    (models.find(item => item.id === task.model)?.name || task.model) :
-    (task.create_new ? 'Codex 默认' : '沿用桌面会话'));
+  let modelText;
+  if (isCodexTask) {
+    const selectedModel = task.model ? (models.find(item => item.id === task.model)?.name || task.model) :
+      (task.create_new ? '默认模型' : '沿用会话模型');
+    modelText = `Codex · ${selectedModel}`;
+  } else {
+    modelText = `${platform.name}${platform.implemented ? '' : '（待实现）'}`;
+  }
+  const model = node('td', modelText);
   const status = taskStatus(task);
   const state = node('td');
   state.append(node('span', labels[status] || status, `chip ${status}`));
@@ -145,7 +160,7 @@ function taskRow(task) {
     const pausing = task.enabled || busy.has(task.phase);
     buttons.append(action(pausing ? '暂停' : '启用', () => change(task, 'toggle')));
   }
-  if (task.thread_id) {
+  if (isCodexTask && task.thread_id) {
     const link = node('a', '打开桌面会话', 'link');
     link.href = `codex://threads/${encodeURIComponent(task.thread_id)}`;
     buttons.append(link);
@@ -157,6 +172,11 @@ function taskRow(task) {
 }
 
 function taskConversationInfo(task) {
+  const platformId = task.platform || 'codex';
+  if (platformId !== 'codex' && !task.project && !task.thread_id) {
+    const platform = platformFor(platformId);
+    return {key: `platform:${platformId}`, label: platform.name || platformId};
+  }
   if (task.create_new) {
     return {key: `new:${task.id}`, label: task.session_name || task.name || '新建会话'};
   }
@@ -422,7 +442,7 @@ function listProjectOptions(selected = fields.project.value) {
 function updateDesktopLink() {
   const link = $('new-desktop-thread');
   const project = fields.project.value;
-  link.hidden = !project || fields.session_mode.value === 'new';
+  link.hidden = !project || fields.session_mode.value === 'new' || fields.platform.value !== 'codex';
   if (project) link.href = `codex://threads/new?path=${encodeURIComponent(project)}`;
 }
 
@@ -557,6 +577,31 @@ function selectOptions(element, options, selected, retainedText) {
   element.value = selected || '';
 }
 
+function platformFor(platformId) {
+  const id = platformId || 'codex';
+  return platforms.find(item => item.id === id) || {
+    id, name: id, implemented: id === 'codex',
+    supports_reset_schedule: id === 'codex', description: '',
+  };
+}
+
+function showPlatformOptions(selected) {
+  selectOptions(fields.platform, platforms.map(item =>
+    new Option(item.implemented ? item.name : `${item.name}（待实现）`, item.id)),
+  selected || 'codex');
+}
+
+async function loadPlatforms() {
+  try {
+    const list = await api('platforms');
+    if (Array.isArray(list) && list.length) {
+      platforms = list;
+      showPlatformOptions(fields.platform.value || 'codex');
+      updateFields();
+    }
+  } catch {}
+}
+
 function showModelOptions(selected) {
   const createNew = fields.session_mode.value === 'new';
   selectOptions(fields.model, [new Option(createNew ? 'Codex 默认模型' : '沿用桌面会话模型', ''), ...models.map(item =>
@@ -581,6 +626,7 @@ async function loadModels() {
 async function loadThreads() {
   const project = fields.project.value.trim();
   if (!project) return showText('conversation-note', '请先选择项目目录。');
+  if (fields.platform.value !== 'codex') return;
   if (fields.session_mode.value === 'new') return;
   const generation = ++projectGeneration;
   $('load-threads').disabled = true;
@@ -615,24 +661,39 @@ function projectChanged() {
 }
 
 function updateFields() {
-  const createNew = fields.session_mode.value === 'new';
-  fields.project.required = true;
+  const platformId = fields.platform.value || 'codex';
+  const platform = platformFor(platformId);
+  const isCodex = platformId === 'codex';
+  const createNew = isCodex && fields.session_mode.value === 'new';
+  const resetAllowed = Boolean(platform.supports_reset_schedule);
+  fields.mode.querySelector('[value="reset"]').disabled = !resetAllowed;
+  if (!resetAllowed && fields.mode.value === 'reset') fields.mode.value = 'once';
+  $('codex-fields').hidden = !isCodex;
+  $('platform-note').hidden = isCodex;
+  if (!isCodex) {
+    $('platform-note').textContent = platform.implemented
+      ? `${platform.name} 适配器已注册，但当前网页面板尚未提供该平台的专属配置项。`
+      : `${platform.name} 平台适配器尚未实现。任务会保存为暂停状态；可在 scheduler_app/platforms/${platformId}.py 中实现后启用。`;
+  }
+  fields.project.required = isCodex;
   fields.session_name.required = createNew;
-  fields.thread_id.required = !createNew;
+  fields.thread_id.required = isCodex && !createNew;
   $('session-name-field').hidden = !createNew;
-  $('thread-field').hidden = createNew;
-  $('load-threads').hidden = createNew;
+  $('thread-field').hidden = !isCodex || createNew;
+  $('load-threads').hidden = !isCodex || createNew;
   $('model-label').textContent = createNew ? '会话模型' : '切换模型（可选）';
   $('session-note').textContent = createNew ?
     '到点且额度恢复后，Codex 桌面端会在所选项目下创建新会话，以该名称保存，并把提示词作为第一条消息发送。' :
     '任务沿用桌面会话的权限；如果选择了模型，执行前会自动把 Codex 桌面端切换到该模型，不选择则沿用原会话模型。';
-  showModelOptions(fields.model.value);
+  if (isCodex) showModelOptions(fields.model.value);
   updateDesktopLink();
   $('window-field').hidden = fields.mode.value !== 'reset';
   $('once-field').hidden = fields.mode.value !== 'once';
   $('daily-field').hidden = fields.mode.value !== 'daily';
   fields.once.required = fields.mode.value === 'once';
   fields.daily.required = fields.mode.value === 'daily';
+  fields.enabled.disabled = !platform.implemented;
+  if (!platform.implemented) fields.enabled.checked = false;
 }
 
 function sessionModeChanged() {
@@ -640,6 +701,7 @@ function sessionModeChanged() {
   $('load-threads').disabled = false;
   selectOptions(fields.thread_id, [new Option('请选择桌面会话', '')]);
   updateFields();
+  if (fields.platform.value !== 'codex') return;
   if (fields.session_mode.value === 'existing' && fields.project.value) {
     loadThreads();
   } else if (fields.session_mode.value === 'new') {
@@ -654,12 +716,13 @@ function showEditor(task = null) {
   $('load-threads').disabled = false;
   form.reset();
   fields.once.value = localInput(new Date(Date.now() + 3_600_000));
+  fields.platform.value = 'codex';
   fields.session_mode.value = 'new';
   showText('form-error', '', true);
   showText('conversation-note', '选择项目后自动读取会话。');
   showText('model-note', '');
   showText('editor-title', task ? '编辑任务' : '新建任务');
-  const keys = ['name', 'mode', 'window', 'prompt', 'session_name'];
+  const keys = ['name', 'platform', 'mode', 'window', 'prompt', 'session_name'];
   if (task) {
     for (const key of keys) {
       if (task[key] !== undefined && task[key] !== null) fields[key].value = task[key];
@@ -670,17 +733,22 @@ function showEditor(task = null) {
     if (task.mode === 'daily') fields.daily.value = task.when;
   }
   listProjectOptions(task?.project || '');
+  showPlatformOptions(fields.platform.value);
   selectOptions(fields.thread_id, [new Option('请选择桌面会话', '')], task?.thread_id,
     task?.thread_id ? `已保存的会话 [${task.thread_id.slice(0, 8)}]` : '');
-  showModelOptions(task?.model);
+  if (fields.platform.value === 'codex') showModelOptions(task?.model);
   updateFields();
   $('editor').showModal();
-  if (!models.length && !$('load-models').disabled) loadModels();
-  if (fields.session_mode.value === 'existing' && fields.project.value) {
+  const isCodex = fields.platform.value === 'codex';
+  if (isCodex && !models.length && !$('load-models').disabled) loadModels();
+  if (isCodex && fields.session_mode.value === 'existing' && fields.project.value) {
     loadThreads();
-  } else {
+  } else if (isCodex) {
     showText('conversation-note', fields.project.value ?
       '到点会自动创建新会话，无需提前在桌面端操作。' : '请先选择项目目录。');
+  } else {
+    showText('conversation-note', '');
+    showText('model-note', '');
   }
 }
 
@@ -689,15 +757,21 @@ async function saveTask(event) {
   $('save-task').disabled = true;
   showText('form-error', '', true);
   const mode = fields.mode.value;
-  const createNew = fields.session_mode.value === 'new';
-  const data = Object.fromEntries(['name', 'project', 'model', 'mode', 'window', 'prompt']
+  const platformId = fields.platform.value || 'codex';
+  const platform = platformFor(platformId);
+  const isCodex = platformId === 'codex';
+  const createNew = isCodex && fields.session_mode.value === 'new';
+  const data = Object.fromEntries(['name', 'mode', 'window', 'prompt']
     .map(key => [key, fields[key].value]));
-  data.kind = 'codex';
+  data.platform = platformId;
+  data.project = isCodex ? fields.project.value : '';
+  data.model = isCodex ? fields.model.value : '';
   data.create_new = createNew;
   data.session_name = createNew ? fields.session_name.value : '';
-  data.thread_id = createNew ? (editing?.create_new ? editing.thread_id : '') : fields.thread_id.value;
+  data.thread_id = isCodex ?
+    (createNew ? (editing?.create_new ? editing.thread_id : '') : fields.thread_id.value) : '';
   data.when = mode === 'reset' ? '' : fields[mode].value;
-  data.enabled = fields.enabled.checked;
+  data.enabled = platform.implemented ? fields.enabled.checked : false;
   try {
     const saved = editing ? await api(`tasks/${editing.id}`, 'PATCH', data) : await api('tasks', 'POST', data);
     const info = taskConversationInfo(saved);
@@ -772,9 +846,11 @@ $('show-quota').addEventListener('click', () => { $('quota-dialog').showModal();
 $('refresh-quota').addEventListener('click', loadQuota);
 $('load-threads').addEventListener('click', loadThreads);
 $('load-models').addEventListener('click', loadModels);
+fields.platform.addEventListener('change', updateFields);
 fields.session_mode.addEventListener('change', sessionModeChanged);
 fields.mode.addEventListener('change', updateFields);
 fields.project.addEventListener('change', projectChanged);
 form.addEventListener('submit', saveTask);
+loadPlatforms();
 refresh();
 setInterval(refresh, 3000);

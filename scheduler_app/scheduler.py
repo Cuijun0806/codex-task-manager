@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import codex
+from . import codex, platforms
 
 HOME = Path.home() / '.codex_scheduler'
 BUSY = {'queued', 'running', 'waiting'}
@@ -55,13 +55,25 @@ def text_field(data, key, limit, *, strip=True):
     return value.strip() if strip else value
 
 
+def resolve_platform(data):
+    platform_id = data.get('platform')
+    if platform_id in (None, ''):
+        legacy_kind = data.get('kind')
+        platform_id = 'codex' if legacy_kind in (None, '', 'codex') else legacy_kind
+    platform_id = text_field({'platform': platform_id}, 'platform', 64)
+    adapter = platforms.get_platform(platform_id)
+    if adapter is None:
+        raise ValueError('不支持的运行平台。')
+    return platform_id, adapter
+
+
 def task_fields(data):
-    kind = data.get('kind', 'codex')
+    platform_id, adapter = resolve_platform(data)
     mode = data.get('mode', 'once')
-    if kind != 'codex':
-        raise ValueError('会话类型无效；目前仅支持 Codex 项目会话。')
     if mode not in ('daily', 'once', 'reset'):
         raise ValueError('执行方式无效。')
+    if mode == 'reset' and not adapter.supports_reset_schedule:
+        raise ValueError(f'{adapter.name} 平台暂不支持额度重置调度。')
     name = text_field(data, 'name', 200)
     prompt = text_field(data, 'prompt', 100_000, strip=False)
     if not name or not prompt.strip():
@@ -83,31 +95,40 @@ def task_fields(data):
     enabled = data.get('enabled', True)
     if not isinstance(enabled, bool):
         raise ValueError('启用状态无效。')
-    project = codex.project_path(text_field(data, 'project', 2048))
     create_new = data.get('create_new', False)
     if not isinstance(create_new, bool):
         raise ValueError('新建会话选项无效。')
-    session_name = text_field(data, 'session_name', 120) if create_new else ''
-    if create_new:
-        if not session_name:
-            raise ValueError('请填写新会话名称。')
-        if any(character in session_name for character in '\r\n\t'):
-            raise ValueError('新会话名称不能包含换行或制表符。')
+    session_name = text_field(data, 'session_name', 120) if create_new or platform_id != 'codex' else ''
+    if session_name and any(character in session_name for character in '\r\n\t'):
+        raise ValueError('新会话名称不能包含换行或制表符。')
     thread_id = text_field(data, 'thread_id', 180)
-    if not create_new and not thread_id:
-        raise ValueError('请选择已有桌面会话，或将任务改为新建项目会话。')
     if thread_id and not re.fullmatch(r'[A-Za-z0-9_-]+', thread_id):
         raise ValueError('会话 ID 无效。')
     model = text_field(data, 'model', 160)
-    return dict(kind='codex', name=name, prompt=prompt, project=project, thread_id=thread_id,
-                create_new=create_new, session_name=session_name,
-                model=model, mode=mode, when=when, window=window, enabled=enabled)
+    if platform_id == 'codex':
+        project = codex.project_path(text_field(data, 'project', 2048))
+        if create_new:
+            if not session_name:
+                raise ValueError('请填写新会话名称。')
+        elif not thread_id:
+            raise ValueError('请选择已有桌面会话，或将任务改为新建项目会话。')
+    else:
+        raw_project = text_field(data, 'project', 2048)
+        project = codex.project_path(raw_project) if raw_project else ''
+    if not adapter.implemented:
+        enabled = False
+    fields = dict(
+        platform=platform_id, name=name, prompt=prompt, project=project, thread_id=thread_id,
+        create_new=create_new, session_name=session_name, model=model,
+        mode=mode, when=when, window=window, enabled=enabled,
+    )
+    return adapter.validate(fields, data)
 
 
 def new_task(fields):
     task = dict(id=str(uuid.uuid4()), next_at=None, pending_at=None, source='', phase='idle',
                 quota_blocked=False, result='', message='', submission_id='', turn_id='',
-                create_new=False, session_name='', revision=0)
+                platform='codex', create_new=False, session_name='', revision=0)
     task.update(fields)
     return task
 
@@ -119,7 +140,7 @@ def event_conversation(task, fallback=''):
 
 
 class Scheduler:
-    def __init__(self, directory=HOME, execute=codex.run_task):
+    def __init__(self, directory=HOME, execute=None):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lockfile = self._lock_directory()
@@ -146,12 +167,23 @@ class Scheduler:
             self._migrate_events()
             self._import_legacy()
             self._remove_chatgpt_tasks()
+            self._migrate_task_platforms()
             self._seed_projects()
             for task in self._tasks():
                 if task['phase'] == 'running':
                     self._review(task, '上次退出时任务正在执行。请检查原会话，再决定是否重发。')
-                elif not task['thread_id'] and not task.get('create_new') and (
-                        task['enabled'] or task['phase'] in BUSY):
+                    continue
+                platform_id = task.get('platform') or 'codex'
+                adapter = platforms.get_platform(platform_id)
+                if adapter is None or not adapter.implemented:
+                    if task['enabled'] or task['phase'] in BUSY:
+                        name = adapter.name if adapter else platform_id
+                        task.update(enabled=False, next_at=None, pending_at=None, phase='idle', source='',
+                                    quota_blocked=False, result='',
+                                    message=f'{name} 平台适配器尚未实现，任务已暂停。')
+                        self._put(task, 'paused')
+                elif (adapter.requires_session_binding and not task.get('thread_id') and
+                      not task.get('create_new') and (task['enabled'] or task['phase'] in BUSY)):
                     task.update(enabled=False, next_at=None, pending_at=None, phase='idle', source='',
                                 quota_blocked=False, message='请先绑定桌面会话，再启用任务。')
                     self._put(task, 'paused')
@@ -220,7 +252,7 @@ class Scheduler:
                 when = clock if mode == 'daily' else dt.datetime.fromtimestamp(
                     next_daily(clock, time.time())).strftime('%Y-%m-%dT%H:%M')
                 task = new_task(dict(
-                    kind='codex', mode=mode, when=when, window='primary', enabled=False, model='',
+                    platform='codex', mode=mode, when=when, window='primary', enabled=False, model='',
                     name=old.get('conversation_name') or old.get('name') or '旧版任务',
                     project=old.get('path') or '',
                     thread_id=old.get('thread_id') or '',
@@ -233,7 +265,8 @@ class Scheduler:
             self.db.execute("INSERT INTO metadata VALUES ('legacy_imported')")
 
     def _remove_chatgpt_tasks(self):
-        removed = [task for task in self._tasks() if task.get('kind', 'codex') != 'codex']
+        removed = [task for task in self._tasks()
+                   if task.get('kind') == 'chatgpt' or task.get('platform') == 'chatgpt']
         if not removed:
             return
         with self.db:
@@ -241,6 +274,25 @@ class Scheduler:
                 self.db.execute('DELETE FROM tasks WHERE id=?', (task['id'],))
                 task['message'] = '已移除不再支持的 ChatGPT 会话任务。'
                 self._event(task, 'removed')
+
+    def _migrate_task_platforms(self):
+        with self.db:
+            for task in self._tasks():
+                if task.get('platform'):
+                    continue
+                task['platform'] = 'codex'
+                task['revision'] = task.get('revision', 0) + 1
+                self.db.execute('UPDATE tasks SET data=? WHERE id=?',
+                                (json.dumps(task, ensure_ascii=False), task['id']))
+
+    def _adapter(self, task, require_implemented=False):
+        platform_id = task.get('platform') or 'codex'
+        adapter = platforms.get_platform(platform_id)
+        if adapter is None:
+            raise ValueError(f'不支持的运行平台：{platform_id}')
+        if require_implemented and not adapter.implemented:
+            raise ValueError(f'{adapter.name} 平台适配器尚未实现，暂不能执行或启用。')
+        return adapter
 
     def _seed_projects(self):
         if self.db.execute("SELECT 1 FROM metadata WHERE key='projects_seeded'").fetchone():
@@ -345,6 +397,7 @@ class Scheduler:
 
     def update(self, data, task_id=None):
         fields = task_fields(data)
+        platform_adapter = self._adapter(fields)
         previous = None
         if task_id:
             with self.lock:
@@ -356,7 +409,7 @@ class Scheduler:
         planned = None
         if fields['enabled']:
             unchanged = previous and previous['enabled'] and all(
-                previous[key] == fields[key] for key in ('kind', 'mode', 'when', 'window'))
+                previous[key] == fields[key] for key in ('platform', 'mode', 'when', 'window'))
             planned = previous['next_at'] if unchanged else schedule_date(fields, time.time())
         with self.lock:
             if previous:
@@ -367,7 +420,8 @@ class Scheduler:
             else:
                 task = new_task(fields)
             task['next_at'] = planned
-            task['message'] = '任务已保存。'
+            task['message'] = ('任务已保存。' if platform_adapter.implemented else
+                               f'{platform_adapter.name} 平台适配器尚未实现，任务已保存为暂停状态。')
             self._put(task, 'saved')
         self.wake.set()
         return task
@@ -386,6 +440,7 @@ class Scheduler:
             if task['phase'] == 'review' and not confirmed:
                 raise ValueError('请先检查原会话是否已收到提示词。')
             task_fields(task)
+            self._adapter(task, require_implemented=True)
         due = schedule_date(task, time.time())
         with self.lock:
             if self._get(task_id)['revision'] != task['revision']:
@@ -403,6 +458,7 @@ class Scheduler:
             if task['phase'] == 'review' and not confirmed:
                 raise ValueError('请先检查原会话是否已收到提示词。')
             task_fields(task)
+            self._adapter(task, require_implemented=True)
             task.update(phase='queued', source='manual', pending_at=time.time(),
                         quota_blocked=False, message='已加入执行队列。')
             self._put(task, 'queued')
@@ -421,25 +477,25 @@ class Scheduler:
     def reconcile(self, task_id):
         with self.lock:
             task = self._get(task_id)
-            if (not task.get('turn_id') or not task.get('thread_id') or
-                    task['phase'] in BUSY):
-                raise ValueError('没有可核对的已提交 Codex 轮次。')
-        turn = codex.verify_turn(task['thread_id'], task['turn_id'])
+            if (not task.get('turn_id') or not task.get('thread_id') or task['phase'] in BUSY):
+                raise ValueError('没有可核对的已提交轮次。')
+            adapter = self._adapter(task, require_implemented=True)
+        turn = adapter.verify(task)
         if not turn or turn.get('status') not in ('completed', 'interrupted', 'failed'):
-            raise ValueError('Codex 尚未报告该轮次的最终状态，可以稍后核对。')
+            raise ValueError('平台尚未报告该轮次的最终状态，可以稍后核对。')
         status = turn['status']
         if status != 'completed' and not turn.get('completedAt'):
-            raise ValueError('Codex 尚未确认该轮次已结束，可以稍后核对。')
+            raise ValueError('平台尚未确认该轮次已结束，可以稍后核对。')
         with self.lock:
             if self._get(task_id)['revision'] != task['revision']:
                 raise ValueError('任务状态已变化，请刷新后重试。')
             if status == 'completed':
-                task.update(phase='idle', result='completed', message='已核对原桌面会话，本轮已完成。')
+                task.update(phase='idle', result='completed', message='已核对原会话，本轮已完成。')
             elif status == 'interrupted':
-                task.update(phase='idle', result='interrupted', message='桌面端已执行提示词，Codex 记录本轮中断。')
+                task.update(phase='idle', result='interrupted', message='原会话已执行提示词，平台记录本轮中断。')
             else:
-                error = (turn.get('error') or {}).get('message') or 'Codex 报告执行失败。'
-                task.update(phase='review', result='review', message=f'桌面端本轮执行失败。{error}'[:1000])
+                error = (turn.get('error') or {}).get('message') or '平台报告执行失败。'
+                task.update(phase='review', result='review', message=f'原会话本轮执行失败。{error}'[:1000])
             self._put(task, 'reconciled')
         return task
 
@@ -480,27 +536,47 @@ class Scheduler:
     def _record(self, task, key, value):
         with self.lock:
             task[key] = value
+            is_codex = (task.get('platform') or 'codex') == 'codex'
+            platform_name = self._platform_name(task)
             if key == 'submission_id':
-                task['message'] = '提示词已加入目标会话的桌面队列。'
+                task['message'] = ('提示词已加入目标会话的桌面队列。' if is_codex else
+                                   f'提示词已提交到 {platform_name}。')
                 self._put(task, 'desktop_queued')
             elif key == 'turn_id':
-                task['message'] = 'Codex 桌面端已接收并开始处理提示词。'
+                task['message'] = ('Codex 桌面端已接收并开始处理提示词。' if is_codex else
+                                   f'{platform_name} 已接收并开始处理提示词。')
                 self._put(task, 'desktop_running')
             else:
-                if task.get('create_new'):
+                if is_codex and task.get('create_new'):
                     task['message'] = f"已由 Codex 创建会话「{task.get('session_name') or task['name']}」，正在交给桌面端。"
                 else:
-                    task['message'] = '已更新目标会话。'
+                    task['message'] = ('已更新目标会话。' if is_codex else
+                                       f'已更新 {platform_name} 目标会话。')
                 self._put(task, 'thread_created')
+
+    def _platform_name(self, task):
+        platform_id = task.get('platform') or 'codex'
+        adapter = platforms.get_platform(platform_id)
+        return adapter.name if adapter else platform_id
+
+    def _run_execution(self, task, save_submission, save_turn, save_thread):
+        adapter = platforms.get_platform(task.get('platform') or 'codex')
+        if adapter is None:
+            raise platforms.PlatformNotImplemented(f"不支持的运行平台：{task.get('platform')}")
+        if not adapter.implemented:
+            raise platforms.PlatformNotImplemented(f'{adapter.name} 平台适配器尚未实现。')
+        if self.execute is not None and adapter.id == 'codex':
+            return self.execute(task, save_submission, save_turn, save_thread)
+        return adapter.execute(task, save_submission, save_turn, save_thread)
 
     def step(self, now=None):
         task = self._claim(time.time() if now is None else now)
         if task is None:
             return False
         try:
-            self.execute(task, lambda value: self._record(task, 'submission_id', value),
-                         lambda value: self._record(task, 'turn_id', value),
-                         lambda value: self._record(task, 'thread_id', value))
+            self._run_execution(task, lambda value: self._record(task, 'submission_id', value),
+                                lambda value: self._record(task, 'turn_id', value),
+                                lambda value: self._record(task, 'thread_id', value))
         except codex.QuotaWait as error:
             with self.lock:
                 message = str(error)[:1000]
@@ -520,7 +596,10 @@ class Scheduler:
                 self._finish(task, 'failed', str(error)[:1000])
         else:
             with self.lock:
-                self._finish(task, 'completed', 'Codex 桌面端本轮已完成。')
+                is_codex = (task.get('platform') or 'codex') == 'codex'
+                self._finish(task, 'completed',
+                             'Codex 桌面端本轮已完成。' if is_codex else
+                             f'{self._platform_name(task)} 本轮已完成。')
         return True
 
     def start(self):

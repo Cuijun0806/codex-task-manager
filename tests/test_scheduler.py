@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from scheduler_app import codex, codex_ui, server as web_server
+from scheduler_app import codex, codex_ui, platforms, server as web_server
 from scheduler_app.scheduler import Scheduler
 from scheduler_app.server import create_server
 from scheduler_app.windows_owner import is_desktop_process
@@ -182,6 +182,10 @@ class SchedulerTests(unittest.TestCase):
             return response.status, response.read().decode()
 
         self.assertEqual(request('GET', '/', headers={'Host': 'foreign.example'})[0], 403)
+        status, catalog = request('GET', '/api/platforms')
+        self.assertEqual(status, 200)
+        self.assertEqual([item['id'] for item in json.loads(catalog)],
+                         ['codex', 'workbuddy', 'dsh'])
         page = request('GET', '/')[1]
         token = re.search(r'name="scheduler-token" content="([^"]+)"', page)[1]
         body = json.dumps(self.fields)
@@ -238,8 +242,46 @@ class SchedulerTests(unittest.TestCase):
     def test_chatgpt_session_type_is_rejected(self):
         scheduler = self.open_scheduler()
         self.addCleanup(scheduler.close)
-        with self.assertRaisesRegex(ValueError, '仅支持 Codex 项目会话'):
+        with self.assertRaisesRegex(ValueError, '不支持的运行平台'):
             scheduler.update(dict(self.fields, kind='chatgpt'))
+
+    def test_platform_catalog_lists_codex_and_placeholders(self):
+        catalog = {item['id']: item for item in platforms.list_platforms()}
+        self.assertTrue(catalog['codex']['implemented'])
+        self.assertTrue(catalog['codex']['supports_reset_schedule'])
+        self.assertFalse(catalog['workbuddy']['implemented'])
+        self.assertFalse(catalog['dsh']['implemented'])
+        self.assertFalse(catalog['workbuddy']['supports_reset_schedule'])
+        with self.assertRaises(platforms.PlatformNotImplemented):
+            platforms.get_platform('workbuddy').execute({}, None, None, None)
+
+    def test_workbuddy_task_is_saved_as_paused_and_cannot_run_yet(self):
+        scheduler = self.open_scheduler()
+        self.addCleanup(scheduler.close)
+        fields = dict(name='WorkBuddy 任务', prompt='测试', platform='workbuddy',
+                      mode='once', when='2099-01-01T02:00', enabled=True)
+        task = scheduler.update(fields)
+        self.assertEqual(task['platform'], 'workbuddy')
+        self.assertFalse(task['enabled'])
+        self.assertIn('尚未实现', task['message'])
+        with self.assertRaisesRegex(ValueError, '尚未实现'):
+            scheduler.toggle(task['id'])
+        with self.assertRaisesRegex(ValueError, '尚未实现'):
+            scheduler.enqueue(task['id'])
+        with self.assertRaisesRegex(ValueError, '暂不支持额度重置'):
+            scheduler.update(dict(fields, mode='reset', when='', window='primary'))
+
+    def test_old_codex_tasks_gain_platform_on_startup(self):
+        scheduler = self.open_scheduler()
+        task = scheduler.update(self.fields)
+        task.pop('platform', None)
+        task['kind'] = 'codex'
+        scheduler._put(task)
+        scheduler.close()
+        scheduler = self.open_scheduler()
+        self.addCleanup(scheduler.close)
+        saved = scheduler.state()['tasks'][0]
+        self.assertEqual(saved['platform'], 'codex')
 
     def test_legacy_chatgpt_tasks_are_removed_on_startup(self):
         scheduler = self.open_scheduler()

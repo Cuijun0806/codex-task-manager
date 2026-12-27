@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import VERSION, codex
+from . import VERSION, codex, platforms
 from .folder_picker import choose_folder
 from .scheduler import HOME, Scheduler, SchedulerBusy
 
@@ -97,6 +97,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({'app': APP_ID, 'instance': self.server.instance, 'version': VERSION})
             elif method == 'GET' and path == '/api/models':
                 self._json(codex.list_models())
+            elif method == 'GET' and path == '/api/platforms':
+                self._json(platforms.list_platforms())
             elif method == 'GET' and path == '/api/threads':
                 project = parse_qs(url.query).get('project', [''])[0]
                 self._json(codex.list_threads(project))

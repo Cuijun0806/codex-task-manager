@@ -2,7 +2,7 @@
 
 为 Codex 桌面端提供本机网页版定时任务管理。它可以在额度恢复、指定日期时间或每天固定时间自动执行提示词，支持自动新建项目会话、自动切换模型、按项目与会话管理任务和查看执行记录。
 
-当前版本：**v2.10.0**。
+当前版本：**v2.11.0**。
 
 ## 项目背景
 
@@ -33,6 +33,7 @@ Codex 的 5 小时额度和每周额度分别计量，重置时间可能出现�
 - 按 5 小时额度重置或周额度重置时间运行一次。
 - 指定日期时间运行、每天定时运行、立即执行。
 - 新建项目会话，或使用已有 Codex 桌面会话。
+- 运行平台可选择 Codex、WorkBuddy、DSH；当前只实现 Codex，WorkBuddy 和 DSH 为可保存的待实现占位平台。
 - 选择 Codex 模型；已有会话可选自动切换模型，留空则沿用原模型。
 - 项目列表支持从 Codex 导入，也保留本机文件夹选择器。
 - 任务支持编辑、暂停、启用、立即执行、删除和核对状态。
@@ -110,9 +111,11 @@ python -B -X utf8 -m scheduler_app.server --open
 │  ├─ codex_ui.py             Windows 桌面端模型选择器自动化
 │  ├─ windows_owner.py        验证目标会话由 Codex 桌面端持有
 │  ├─ folder_picker.py        Windows 文件夹选择器
+│  ├─ platforms/              平台适配器注册表和占位实现
 │  └─ static/                 网页管理面板（HTML/CSS/JS）
 ├─ tests/                     自动化测试
 ├─ CHANGELOG.md               版本记录
+├─ PLATFORMS.md               其他平台适配器开发指南
 └─ README.md
 ```
 
@@ -131,6 +134,7 @@ python -B -X utf8 -m scheduler_app.server --open
 - 新建会话、桌面端接管和模型选择器自动化需要 Windows 用户会话保持解锁，并保持 Codex 桌面端可启动。
 - 本项目是单机单用户工具，不提供账号系统、远程访问或多机同步。
 - 如果 Codex 更新了桌面端界面，模型选择器自动化可能需要同步调整。
+- WorkBuddy、DSH 目前是待实现占位平台，只能保存为暂停任务，尚不能执行；其他开发者可按 [PLATFORMS.md](PLATFORMS.md) 实现适配器。
 
 ## 运行测试
 
@@ -138,7 +142,19 @@ python -B -X utf8 -m scheduler_app.server --open
 python -B -X utf8 -m unittest discover -s tests
 ```
 
-当前测试覆盖额度等待、重新调度、SQLite 持久化、项目导入、Codex 队列提交、新建会话、模型自动切换、执行记录元数据和服务端安全校验。
+当前测试覆盖额度等待、重新调度、SQLite 持久化、项目导入、Codex 队列提交、新建会话、模型自动切换、平台注册表、待实现平台保护、执行记录元数据和服务端安全校验。
+
+## 平台扩展
+
+项目使用 `scheduler_app/platforms/` 作为平台适配器扩展点，当前内置：
+
+| 平台 | 状态 |
+| --- | --- |
+| Codex | 已实现 |
+| WorkBuddy | 待实现（可保存为暂停任务） |
+| DSH | 待实现（可保存为暂停任务） |
+
+其他开发者可以在独立模块中实现 WorkBuddy、DSH 或其他平台的 `execute()` 和 `verify()`，再提交 Pull Request 合并到 `main`。详细接口、合并要求和测试步骤见 [PLATFORMS.md](PLATFORMS.md)。
 
 ## 常见问题
 
