@@ -9,6 +9,7 @@ class PlatformAdapter:
     supports_reset_schedule = False
     requires_session_binding = False
     description = ''
+    menu = ()
 
     def execute(self, task, save_submission, save_turn, save_thread):
         raise PlatformNotImplemented(f'{self.name or self.id} 平台适配器尚未实现。')
@@ -26,6 +27,7 @@ class PlatformAdapter:
             'implemented': bool(self.implemented),
             'supports_reset_schedule': bool(self.supports_reset_schedule),
             'description': self.description,
+            'menu': [dict(item) for item in self.menu],
         }
 
 

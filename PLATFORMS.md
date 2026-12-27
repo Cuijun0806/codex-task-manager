@@ -34,7 +34,13 @@ class ExampleAdapter(PlatformAdapter):
     supports_reset_schedule = False      # 是否支持按额度重置时间调度
     requires_session_binding = False     # 是否必须绑定已有 Codex 会话
     description = 'Example 平台适配器'
+    menu = (                              # 该平台在左侧总菜单中显示的页面
+        {'id': 'tasks', 'label': 'Example 任务', 'description': '任务说明'},
+        {'id': 'logs', 'label': 'Example 记录', 'description': '记录说明'},
+    )
 ```
+
+`menu` 决定该平台在左侧总菜单中显示哪些页面。Codex 的菜单包含 `tasks`、`projects`、`logs`；WorkBuddy 和 DSH 当前只声明 `tasks`、`logs`，所以不会显示 Codex 的项目管理，也不会出现从 Codex 导入项目的入口。
 
 执行入口：
 

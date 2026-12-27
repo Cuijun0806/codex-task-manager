@@ -26,11 +26,26 @@ let tasks = [];
 let projects = [];
 let models = [];
 let platforms = [
-  {id: 'codex', name: 'Codex', implemented: true, supports_reset_schedule: true, description: 'Codex 桌面端项目会话'},
-  {id: 'workbuddy', name: 'WorkBuddy', implemented: false, supports_reset_schedule: false, description: 'WorkBuddy 平台适配器（待实现）'},
-  {id: 'dsh', name: 'DSH', implemented: false, supports_reset_schedule: false, description: 'DSH 平台适配器（待实现）'},
+  {id: 'codex', name: 'Codex', implemented: true, supports_reset_schedule: true,
+   description: 'Codex 桌面端项目会话', menu: [
+     {id: 'tasks', label: '任务调度', description: '把定时提示词交给 Codex 桌面会话，或在额度恢复后自动新建项目会话。'},
+     {id: 'projects', label: '项目管理', description: '从 Codex 导入项目目录，创建任务时可直接选择。'},
+     {id: 'logs', label: '执行记录', description: '查看调度状态与 Codex 执行结果。'},
+   ]},
+  {id: 'workbuddy', name: 'WorkBuddy', implemented: false, supports_reset_schedule: false,
+   description: 'WorkBuddy 平台适配器（待实现）', menu: [
+     {id: 'tasks', label: 'WorkBuddy 任务', description: 'WorkBuddy 平台适配器尚未实现，可先保存占位任务。'},
+     {id: 'logs', label: 'WorkBuddy 记录', description: '查看 WorkBuddy 执行记录。'},
+   ]},
+  {id: 'dsh', name: 'DSH', implemented: false, supports_reset_schedule: false,
+   description: 'DSH 平台适配器（待实现）', menu: [
+     {id: 'tasks', label: 'DSH 任务', description: 'DSH 平台适配器尚未实现，可先保存占位任务。'},
+     {id: 'logs', label: 'DSH 记录', description: '查看 DSH 执行记录。'},
+   ]},
 ];
 let editing = null;
+let currentView = 'tasks';
+let lastEvents = [];
 let requestSequence = 0;
 let renderedSequence = 0;
 let snapshot = '';
@@ -353,7 +368,12 @@ function eventConversationKey(event, taskThreads) {
   return `task:${event.task_id}`;
 }
 
+function eventMatchesPlatform(event) {
+  return selectedPlatformFilter === 'all' || (event.platform || 'codex') === selectedPlatformFilter;
+}
+
 function renderLogs(events) {
+  events = events.filter(eventMatchesPlatform);
   const logs = $('logs');
   if (!events.length) {
     logs.replaceChildren(node('p', '暂无执行记录。', 'muted log-empty'));
@@ -549,10 +569,11 @@ async function refresh() {
     snapshot = key;
     tasks = state.tasks;
     projects = state.projects;
+    lastEvents = state.events;
     const match = /^([+-]\d\d)(\d\d)$/.exec(state.timezone);
     showText('timezone', match ? `本机时间 UTC${match[1]}:${match[2]}` : '本机时间');
     renderTasks();
-    renderLogs(state.events);
+    renderLogs(lastEvents);
     renderProjects();
     if (fields.project.value && !projects.some(project => project.path === fields.project.value) &&
         fields.project.value !== editing?.project) {
@@ -620,14 +641,73 @@ function showPlatformFilterOptions() {
   selectedPlatformFilter);
 }
 
+function currentPlatformMenu() {
+  const fallback = platformFor('codex').menu || [
+    {id: 'tasks', label: '任务调度', description: ''},
+  ];
+  if (selectedPlatformFilter === 'all') {
+    const merged = new Map();
+    for (const platform of platforms) {
+      for (const item of platform.menu || []) {
+        if (!merged.has(item.id)) merged.set(item.id, item);
+      }
+    }
+    return merged.size ? [...merged.values()] : fallback;
+  }
+  const platform = platformFor(selectedPlatformFilter);
+  return platform.menu && platform.menu.length ? platform.menu : fallback;
+}
+
+function applyView() {
+  const menu = currentPlatformMenu();
+  const item = menu.find(entry => entry.id === currentView) || menu[0] ||
+    {id: 'tasks', label: '任务调度', description: ''};
+  currentView = item.id;
+  for (const key of ['tasks', 'projects', 'logs']) {
+    const view = $(`${key}-view`);
+    if (view) view.hidden = key !== item.id;
+  }
+  $('new-task').hidden = item.id !== 'tasks';
+  $('add-project').hidden = item.id !== 'projects';
+  $('import-codex-projects').hidden = item.id !== 'projects';
+  showText('heading', item.label);
+  showText('subtitle', item.description || '');
+  showText('notice', '', true);
+  document.querySelectorAll('#main-nav [data-view]').forEach(button => {
+    const selected = button.dataset.view === currentView;
+    button.classList.toggle('nav-current', selected);
+    if (selected) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+}
+
+function renderNav() {
+  const menu = currentPlatformMenu();
+  if (!menu.some(item => item.id === currentView)) currentView = menu[0]?.id || 'tasks';
+  const nav = $('main-nav');
+  nav.replaceChildren(...menu.map(item => {
+    const button = node('button', item.label);
+    button.type = 'button';
+    button.dataset.view = item.id;
+    button.addEventListener('click', () => {
+      currentView = item.id;
+      applyView();
+    });
+    return button;
+  }));
+  applyView();
+}
+
 async function loadPlatforms() {
   try {
     const list = await api('platforms');
     if (Array.isArray(list) && list.length) platforms = list;
   } catch {}
   showPlatformFilterOptions();
+  renderNav();
+  renderTasks();
+  renderLogs(lastEvents);
   if ($('editor').open) updateFields();
-  else renderTasks();
 }
 
 function showModelOptions(selected) {
@@ -848,24 +928,6 @@ async function loadQuota() {
   }
 }
 
-document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
-  const view = button.dataset.view;
-  const titles = {tasks: '任务调度', projects: '项目管理', logs: '执行记录'};
-  const descriptions = {tasks: '把定时提示词交给 Codex 桌面会话，或在额度恢复后自动新建项目会话。',
-    projects: '从 Codex 导入项目目录，创建任务时可直接选择。', logs: '查看调度状态与 Codex 执行结果。'};
-  for (const key of Object.keys(titles)) $(`${key}-view`).hidden = view !== key;
-  $('new-task').hidden = view !== 'tasks';
-  $('add-project').hidden = view !== 'projects';
-  $('import-codex-projects').hidden = view !== 'projects';
-  showText('heading', titles[view]);
-  showText('subtitle', descriptions[view]);
-  showText('notice', '', true);
-  document.querySelectorAll('[data-view]').forEach(item => {
-    item.classList.toggle('nav-current', item === button);
-    if (item === button) item.setAttribute('aria-current', 'page');
-    else item.removeAttribute('aria-current');
-  });
-}));
 document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => $(button.dataset.close).close()));
 $('new-task').addEventListener('click', () => showEditor());
 $('add-project').addEventListener('click', () => pickProject(false));
@@ -878,13 +940,17 @@ $('load-models').addEventListener('click', loadModels);
 $('platform-filter').addEventListener('change', () => {
   selectedPlatformFilter = $('platform-filter').value || 'all';
   storeStoredValue(platformFilterStorage, selectedPlatformFilter);
+  showPlatformFilterOptions();
+  renderNav();
   renderTasks();
+  renderLogs(lastEvents);
 });
 fields.session_mode.addEventListener('change', sessionModeChanged);
 fields.mode.addEventListener('change', updateFields);
 fields.project.addEventListener('change', projectChanged);
 form.addEventListener('submit', saveTask);
 showPlatformFilterOptions();
+renderNav();
 loadPlatforms();
 refresh();
 setInterval(refresh, 3000);

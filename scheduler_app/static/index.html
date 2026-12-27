@@ -13,11 +13,7 @@
     <aside class="sidebar">
       <div class="sidebar-platform-filter"><label for="platform-filter">运行平台</label><select id="platform-filter" aria-label="选择运行平台"><option value="all">全部平台</option></select></div>
       <div class="brand"><div class="brand-icon" aria-hidden="true">&gt;_</div><div><strong>Codex</strong><span>任务管理器</span></div></div>
-      <nav aria-label="主要导航">
-        <button class="nav-current" data-view="tasks" aria-current="page">任务调度</button>
-        <button data-view="projects">项目管理</button>
-        <button data-view="logs">执行记录</button>
-      </nav>
+      <nav id="main-nav" aria-label="主要导航"></nav>
       <div class="sidebar-footer"><span class="indicator" id="connection"></span><span id="service-label">连接本地服务</span><span class="version">v__VERSION__</span></div>
     </aside>
     <main>

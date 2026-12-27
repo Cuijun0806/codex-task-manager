@@ -157,7 +157,7 @@ class Scheduler:
                     id INTEGER PRIMARY KEY, at REAL NOT NULL, task_id TEXT NOT NULL,
                     name TEXT NOT NULL, result TEXT NOT NULL, message TEXT NOT NULL,
                     project TEXT NOT NULL DEFAULT '', thread_id TEXT NOT NULL DEFAULT '',
-                    conversation TEXT NOT NULL DEFAULT ''
+                    conversation TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS projects (
@@ -196,7 +196,7 @@ class Scheduler:
     def _migrate_events(self):
         columns = {row[1] for row in self.db.execute('PRAGMA table_info(events)')}
         with self.db:
-            for name in ('project', 'thread_id', 'conversation'):
+            for name in ('project', 'thread_id', 'conversation', 'platform'):
                 if name not in columns:
                     self.db.execute(f"ALTER TABLE events ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
             tasks = {task['id']: task for task in self._tasks()}
@@ -206,10 +206,10 @@ class Scheduler:
                 if task is None:
                     continue
                 updates.append((task.get('project') or '', task.get('thread_id') or '',
-                                event_conversation(task, name), event_id))
+                                event_conversation(task, name), task.get('platform') or 'codex', event_id))
             if updates:
                 self.db.executemany(
-                    'UPDATE events SET project=?, thread_id=?, conversation=? WHERE id=?', updates)
+                    'UPDATE events SET project=?, thread_id=?, conversation=?, platform=? WHERE id=?', updates)
 
     def _lock_directory(self):
         lockfile = (self.directory / 'scheduler.lock').open('a+b')
@@ -373,10 +373,11 @@ class Scheduler:
 
     def _event(self, task, event):
         self.db.execute(
-            'INSERT INTO events (at, task_id, name, result, message, project, thread_id, conversation) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            'INSERT INTO events (at, task_id, name, result, message, project, thread_id, conversation, platform) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (time.time(), task['id'], task['name'], event, task['message'],
-             task.get('project') or '', task.get('thread_id') or '', event_conversation(task)),
+             task.get('project') or '', task.get('thread_id') or '', event_conversation(task),
+             task.get('platform') or 'codex'),
         )
         self.db.execute('DELETE FROM events WHERE id <= (SELECT max(id)-1000 FROM events)')
 
@@ -387,10 +388,11 @@ class Scheduler:
     def state(self):
         with self.lock:
             events = self.db.execute(
-                'SELECT at, task_id, name, result, message, project, thread_id, conversation '
+                'SELECT at, task_id, name, result, message, project, thread_id, conversation, platform '
                 'FROM events ORDER BY id DESC LIMIT 300'
             )
-            keys = ('at', 'task_id', 'name', 'result', 'message', 'project', 'thread_id', 'conversation')
+            keys = ('at', 'task_id', 'name', 'result', 'message', 'project', 'thread_id',
+                    'conversation', 'platform')
             return {'tasks': self._tasks(), 'projects': self._projects(),
                     'events': [dict(zip(keys, event)) for event in events],
                     'timezone': dt.datetime.now().astimezone().strftime('%z')}

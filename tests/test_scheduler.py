@@ -252,6 +252,13 @@ class SchedulerTests(unittest.TestCase):
         self.assertFalse(catalog['workbuddy']['implemented'])
         self.assertFalse(catalog['dsh']['implemented'])
         self.assertFalse(catalog['workbuddy']['supports_reset_schedule'])
+        self.assertEqual([item['id'] for item in catalog['codex']['menu']],
+                         ['tasks', 'projects', 'logs'])
+        self.assertEqual([item['id'] for item in catalog['workbuddy']['menu']],
+                         ['tasks', 'logs'])
+        self.assertEqual([item['id'] for item in catalog['dsh']['menu']],
+                         ['tasks', 'logs'])
+        self.assertNotIn('projects', [item['id'] for item in catalog['workbuddy']['menu']])
         with self.assertRaises(platforms.PlatformNotImplemented):
             platforms.get_platform('workbuddy').execute({}, None, None, None)
 
@@ -300,13 +307,18 @@ class SchedulerTests(unittest.TestCase):
         self.addCleanup(scheduler.close)
         scheduler.update(self.fields)
         event = scheduler.state()['events'][0]
-        self.assertEqual((event['project'], event['thread_id'], event['conversation']),
-                         (str(self.root), 'target-thread', '夜间任务'))
+        self.assertEqual((event['project'], event['thread_id'], event['conversation'], event['platform']),
+                         (str(self.root), 'target-thread', '夜间任务', 'codex'))
         scheduler.update(dict(self.fields, name='新任务', thread_id='', create_new=True,
                               session_name='新会话名', enabled=False))
         event = scheduler.state()['events'][0]
-        self.assertEqual((event['project'], event['thread_id'], event['conversation']),
-                         (str(self.root), '', '新会话名'))
+        self.assertEqual((event['project'], event['thread_id'], event['conversation'], event['platform']),
+                         (str(self.root), '', '新会话名', 'codex'))
+        scheduler.update(dict(name='WorkBuddy 占位', prompt='测试', platform='workbuddy',
+                              mode='once', when='2099-01-01T02:00', enabled=False))
+        event = scheduler.state()['events'][0]
+        self.assertEqual((event['project'], event['thread_id'], event['conversation'], event['platform']),
+                         ('', '', 'WorkBuddy 占位', 'workbuddy'))
 
     def test_legacy_events_backfill_project_and_conversation_on_startup(self):
         scheduler = self.open_scheduler()
@@ -327,8 +339,8 @@ class SchedulerTests(unittest.TestCase):
         scheduler = self.open_scheduler()
         self.addCleanup(scheduler.close)
         event = scheduler.state()['events'][0]
-        self.assertEqual((event['project'], event['thread_id'], event['conversation']),
-                         (str(self.root), 'target-thread', '夜间任务'))
+        self.assertEqual((event['project'], event['thread_id'], event['conversation'], event['platform']),
+                         (str(self.root), 'target-thread', '夜间任务', 'codex'))
 
     def test_dashboard_uses_an_available_port_and_checks_the_instance_record(self):
         scheduler = self.open_scheduler()
